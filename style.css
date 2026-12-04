@@ -98,6 +98,7 @@ p { margin: 2px 0; font-size: 15px; }
 .ok { color: var(--green); }
 .muted { color: var(--muted); }
 .hint { color: var(--muted); font-size: 12px; margin-top: 10px; }
+.label-hint { font-size: 10px; color: var(--muted); opacity: 0.8; }
 
 /* ---------- login form ---------- */
 form {
@@ -132,6 +133,8 @@ input:focus {
   border-color: var(--cyan);
   box-shadow: 0 0 12px rgba(0, 255, 255, 0.22);
 }
+
+input::placeholder { color: #5d6180; }
 
 .error {
   min-height: 20px;
