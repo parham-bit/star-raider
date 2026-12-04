@@ -18,6 +18,8 @@
       <form id="login-form" autocomplete="on">
         <label for="username">USERNAME</label>
         <input id="username" maxlength="12" spellcheck="false" autocapitalize="off" autocomplete="username">
+        <label for="display-name">DISPLAY NAME <span class="label-hint">(new accounts only)</span></label>
+        <input id="display-name" maxlength="16" spellcheck="false" autocapitalize="off" placeholder="Name shown on the leaderboard">
         <label for="password">PASSWORD</label>
         <input id="password" type="password" maxlength="64" autocomplete="current-password">
         <p id="login-error" class="error" role="alert"></p>
@@ -27,7 +29,7 @@
           <button type="button" id="register-btn">CREATE ACCOUNT</button>
         </div>
       </form>
-      <p class="hint">No email needed. Your username is public on the shared leaderboard.</p>
+      <p class="hint">No email needed. Username is for login; the display name is public on the shared leaderboard.</p>
     </section>
 
     <!-- MENU -->
