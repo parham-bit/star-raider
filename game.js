@@ -10,7 +10,9 @@
   const STEP = 1000 / 60;           // fixed 60 Hz game logic
   const MAX_SCORES = 10;
   const NAME_MAX_LEN = 12;
+  const DISPLAY_MAX_LEN = 16;
   const PASSWORD_MIN_LEN = 6;
+  const SCORE_MAX = 1000000;         // must match the Firestore rules
 
   const COLORS = {
     black: "#080814",
@@ -44,9 +46,11 @@
   // ---------- state ----------
   let screen = "login";              // login | menu | playing | paused | gameover | scores
   let currentUser = null;            // Firebase user
-  let currentName = "";              // display name on the leaderboard
+  let currentName = "";              // username (used for login and the row id)
+  let currentDisplay = "";           // name shown on the leaderboard
   let pendingName = "";              // username chosen during registration
-  let highlightName = null;
+  let pendingDisplay = "";           // display name chosen during registration
+  let highlightUid = null;
   let authBusy = false;
 
   // =====================================================================
@@ -85,6 +89,14 @@
     return trimmed.normalize ? trimmed.normalize("NFKC").toLowerCase() : trimmed.toLowerCase();
   }
 
+  // Firestore document ids use the exact username text. Only one casing can
+  // exist per username because Firebase Auth rejects duplicates
+  // case-insensitively, so the rules can compare the row id with the stored
+  // profile name without any Unicode case mapping.
+  function tableKey(name) {
+    return String(name || "").trim();
+  }
+
   // Firebase Auth needs an email-shaped identifier. The game builds one from
   // the username locally, so players never see or enter an email address.
   function authEmail(name) {
@@ -114,40 +126,123 @@
     return messages[code] || (err && err.message) || "Something went wrong.";
   }
 
+  function safeUsernameFromEmail(email) {
+    const match = /^u([0-9a-f]+)@players\.starraider\.app$/i.exec(String(email || ""));
+    if (!match) return "";
+    try {
+      const bytes = new Uint8Array(match[1].match(/.{2}/g).map((hex) => parseInt(hex, 16)));
+      return new TextDecoder().decode(bytes);
+    } catch (err) {
+      return "";
+    }
+  }
+
+  function isNewLeaderboardEntry(data) {
+    return typeof data.uid === "string" && data.uid.length > 0;
+  }
+
   async function fetchLeaderboard(limit) {
-    const snap = await db.collection("leaderboard").orderBy("score", "desc").limit(limit).get();
-    return snap.docs.map((doc) => {
+    // New rows are stored under the username key; older rows used the Firebase
+    // uid. Read a few extra and keep one row per player (the newest format
+    // wins) so legacy duplicates never appear.
+    const snap = await db
+      .collection("leaderboard")
+      .orderBy("score", "desc")
+      .limit(Math.max(limit * 3 + 20, 30))
+      .get();
+
+    const byUid = new Map();
+    snap.docs.forEach((doc) => {
       const data = doc.data() || {};
-      return {
-        name: data.name || "player",
+      const fresh = isNewLeaderboardEntry(data);
+      const uid = fresh ? data.uid : doc.id;
+      const row = {
+        uid: uid,
+        name: String(data.name || "player").trim() || "player",
         score: Number(data.score) || 0,
         level: Number(data.level) || 1,
         date: data.date || "",
       };
+      const previous = byUid.get(uid);
+      if (!previous || (!previous.fresh && fresh)) {
+        byUid.set(uid, { row: row, fresh: fresh });
+      }
+    });
+
+    return Array.from(byUid.values())
+      .map((entry) => entry.row)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit);
+  }
+
+  // Older versions stored the row under the random Firebase uid. Move it to
+  // the username key the first time a player logs in with the new version.
+  async function migrateLegacyEntry(uid, username, display) {
+    if (!uid || !username) return;
+    const legacy = await db.collection("leaderboard").doc(uid).get();
+    if (!legacy.exists) return;
+    const old = legacy.data() || {};
+    if (isNewLeaderboardEntry(old)) return;
+
+    const ref = db.collection("leaderboard").doc(tableKey(username));
+    const existing = await ref.get();
+    if (existing.exists) return;
+
+    await ref.set({
+      uid: uid,
+      username: username,
+      name: display || username,
+      score: Math.min(SCORE_MAX, Math.max(0, Math.floor(Number(old.score) || 0))),
+      level: Math.max(1, Math.floor(Number(old.level) || 1)),
+      date: old.date || today(),
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
     });
   }
 
-  async function fetchBest(uid) {
-    const doc = await db.collection("leaderboard").doc(uid).get();
-    if (!doc.exists) return null;
-    const data = doc.data() || {};
+  async function fetchBest(uid, username, display) {
+    if (!uid || !username) return null;
+    const ref = db.collection("leaderboard").doc(tableKey(username));
+    const doc = await ref.get();
+    if (doc.exists && isNewLeaderboardEntry(doc.data() || {})) {
+      const data = doc.data() || {};
+      return {
+        score: Number(data.score) || 0,
+        level: Number(data.level) || 1,
+        date: data.date || "",
+      };
+    }
+
+    const legacy = await db.collection("leaderboard").doc(uid).get();
+    if (!legacy.exists) return null;
+    const old = legacy.data() || {};
+    if (isNewLeaderboardEntry(old)) return null;
+
+    try {
+      await migrateLegacyEntry(uid, username, display);
+    } catch (err) {
+      console.warn("Could not move the old score to the new table:", err);
+    }
+
     return {
-      score: Number(data.score) || 0,
-      level: Number(data.level) || 1,
-      date: data.date || "",
+      score: Number(old.score) || 0,
+      level: Number(old.level) || 1,
+      date: old.date || "",
     };
   }
 
-  async function saveScore(uid, name, score, level) {
-    if (score <= 0) return false;
-    const ref = db.collection("leaderboard").doc(uid);
+  async function saveScore(uid, username, display, score, level) {
+    if (score <= 0 || !uid || !username) return false;
+    const ref = db.collection("leaderboard").doc(tableKey(username));
     const doc = await ref.get();
-    const best = doc.exists ? Number(doc.data().score) || 0 : -1;
+    const data = doc.exists ? (doc.data() || {}) : {};
+    const best = isNewLeaderboardEntry(data) ? Number(data.score) || 0 : -1;
     if (score <= best) return false;
     await ref.set({
-      name: name,
-      score: Math.floor(score),
-      level: Math.floor(level),
+      uid: uid,
+      username: username,
+      name: display || username,
+      score: Math.min(SCORE_MAX, Math.floor(score)),
+      level: Math.max(1, Math.floor(level)),
       date: today(),
       updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
     });
@@ -156,6 +251,10 @@
 
   function validUsername(name) {
     return /^[\p{L}\p{N}_-]{1,12}$/u.test(name);
+  }
+
+  function validDisplayName(name) {
+    return /^[\p{L}\p{N} _-]{1,16}$/u.test(name);
   }
 
   function today() {
@@ -208,10 +307,10 @@
       return;
     }
 
-    const needle = (highlight || "").toLowerCase();
+    const needle = highlight || "";
     rows.slice(0, limit).forEach((row, index) => {
       const tr = document.createElement("tr");
-      if (row.name.toLowerCase() === needle) tr.className = "me";
+      if (needle && row.uid === needle) tr.className = "me";
       [index + 1 + ".", row.name, row.score, row.level, row.date].forEach((value) => {
         const td = document.createElement("td");
         td.textContent = String(value);
@@ -223,9 +322,11 @@
 
   async function refreshMenu() {
     if (!currentUser) return;
-    $("menu-user").textContent = "Logged in as: " + currentName;
+    $("menu-user").textContent = currentDisplay && currentDisplay !== currentName
+      ? "Logged in as: " + currentName + "  (" + currentDisplay + ")"
+      : "Logged in as: " + currentName;
     try {
-      const best = await fetchBest(currentUser.uid);
+      const best = await fetchBest(currentUser.uid, currentName, currentDisplay);
       $("menu-best").textContent = best && best.score > 0
         ? "Your best: " + best.score + "  (Level " + best.level + ")"
         : "Your best: no games yet";
@@ -235,10 +336,10 @@
     }
     try {
       const rows = await fetchLeaderboard(6);
-      renderTable($("menu-scores"), rows, 6, highlightName);
+      renderTable($("menu-scores"), rows, 6, highlightUid);
     } catch (err) {
       console.error(err);
-      renderTable($("menu-scores"), [], 6, highlightName);
+      renderTable($("menu-scores"), [], 6, highlightUid);
     }
   }
 
@@ -246,6 +347,7 @@
     screen = "login";
     setLoginError("");
     $("password").value = "";
+    $("display-name").value = "";
     showOverlay("login");
     $("config-msg").textContent = firebaseOk()
       ? ""
@@ -272,11 +374,11 @@
 
   async function showScoreTable() {
     screen = "scores";
-    renderTable($("table-scores"), [], MAX_SCORES, highlightName);
+    renderTable($("table-scores"), [], MAX_SCORES, highlightUid);
     showOverlay("scores");
     try {
       const rows = await fetchLeaderboard(MAX_SCORES);
-      renderTable($("table-scores"), rows, MAX_SCORES, highlightName);
+      renderTable($("table-scores"), rows, MAX_SCORES, highlightUid);
     } catch (err) {
       console.error(err);
     }
@@ -316,10 +418,15 @@
     }
     const name = $("username").value.trim();
     const password = $("password").value;
+    const display = ($("display-name").value || "").trim().replace(/\s+/g, " ") || name;
 
     setLoginError("");
     if (!validUsername(name)) {
       setLoginError("Username: 1-" + NAME_MAX_LEN + " letters, numbers, _ or -");
+      return;
+    }
+    if (!validDisplayName(display)) {
+      setLoginError("Display name: 1-" + DISPLAY_MAX_LEN + " letters, numbers, spaces, _ or -");
       return;
     }
     if (password.length < PASSWORD_MIN_LEN) {
@@ -330,14 +437,17 @@
     setAuthBusy(true);
     try {
       pendingName = name;
+      pendingDisplay = display;
       const cred = await auth.createUserWithEmailAndPassword(authEmail(name), password);
       const user = cred.user;
       currentName = name;
-      highlightName = name;
+      currentDisplay = display;
+      highlightUid = user.uid;
       try {
-        await user.updateProfile({ displayName: name });
+        await user.updateProfile({ displayName: display });
         await db.collection("players").doc(user.uid).set({
           name: name,
+          displayName: display,
           createdAt: firebase.firestore.FieldValue.serverTimestamp(),
         });
       } catch (profileErr) {
@@ -347,6 +457,7 @@
       // onAuthStateChanged opens the menu.
     } catch (err) {
       pendingName = "";
+      pendingDisplay = "";
       console.error(err);
       setLoginError(authMessage(err));
     } finally {
@@ -360,7 +471,8 @@
     }
     currentUser = null;
     currentName = "";
-    highlightName = null;
+    currentDisplay = "";
+    highlightUid = null;
     showLogin();
   }
 
@@ -830,11 +942,11 @@
 
     $("saved-msg").textContent = "Saving score...";
     try {
-      const saved = await saveScore(currentUser.uid, currentName, finalScore, finalLevel);
+      const saved = await saveScore(currentUser.uid, currentName, currentDisplay, finalScore, finalLevel);
       $("saved-msg").textContent = saved
         ? "Score saved to the online leaderboard"
         : "Best score unchanged";
-      if (saved) highlightName = currentName;
+      if (saved) highlightUid = currentUser.uid;
     } catch (err) {
       console.error(err);
       $("saved-msg").textContent = "Could not save score: " + authMessage(err);
@@ -1071,26 +1183,53 @@
     auth.onAuthStateChanged(async (user) => {
       if (user) {
         currentUser = user;
-        currentName = (user.displayName || pendingName || "").trim();
-        if (!currentName) {
+
+        let profile = null;
+        let profileLoaded = false;
+        try {
+          const doc = await Promise.race([
+            db.collection("players").doc(user.uid).get(),
+            new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 4000)),
+          ]);
+          profileLoaded = true;
+          if (doc.exists) profile = doc.data() || {};
+        } catch (err) {
+          console.warn("Could not load the profile:", err);
+        }
+
+        currentName = String((profile && profile.name) || pendingName || "").trim();
+        if (!currentName) currentName = safeUsernameFromEmail(user.email);
+        if (!currentName) currentName = (user.displayName || "").trim();
+        if (!currentName) currentName = "player";
+
+        currentDisplay = String((profile && profile.displayName) || pendingDisplay || "").trim();
+        // Accounts created before display names existed show their username.
+        if (!currentDisplay) currentDisplay = currentName;
+
+        pendingName = "";
+        pendingDisplay = "";
+        highlightUid = user.uid;
+
+        // The leaderboard rules read this profile to verify that the row id is
+        // really this player's username, so make sure it exists.
+        if (profileLoaded && !profile) {
           try {
-            const doc = await Promise.race([
-              db.collection("players").doc(user.uid).get(),
-              new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 4000)),
-            ]);
-            if (doc.exists) currentName = String(doc.data().name || "").trim();
+            await db.collection("players").doc(user.uid).set({
+              name: currentName,
+              displayName: currentDisplay,
+              createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+            });
           } catch (err) {
-            console.warn("Could not load the profile:", err);
+            console.warn("Could not create the profile:", err);
           }
         }
-        if (!currentName) currentName = "player";
-        pendingName = "";
-        highlightName = currentName;
+
         enterMenu();
       } else {
         currentUser = null;
         currentName = "";
-        highlightName = null;
+        currentDisplay = "";
+        highlightUid = null;
         showLogin();
       }
     });
@@ -1105,7 +1244,12 @@
       get state() { return g; },
       get user() {
         return currentUser
-          ? { uid: currentUser.uid, email: currentUser.email, name: currentName }
+          ? {
+              uid: currentUser.uid,
+              email: currentUser.email,
+              name: currentName,
+              display: currentDisplay,
+            }
           : null;
       },
       start: startGame,
