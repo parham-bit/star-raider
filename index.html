@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STAR RAIDER</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <div id="stage">
+    <canvas id="game" width="800" height="600"></canvas>
+
+    <!-- LOGIN -->
+    <section id="login" class="overlay">
+      <h1>STAR RAIDER</h1>
+      <p class="subtitle">LOGIN OR CREATE ACCOUNT</p>
+      <form id="login-form" autocomplete="on">
+        <label for="username">USERNAME</label>
+        <input id="username" maxlength="12" spellcheck="false" autocapitalize="off" autocomplete="username">
+        <label for="password">PASSWORD</label>
+        <input id="password" type="password" maxlength="64" autocomplete="current-password">
+        <p id="login-error" class="error" role="alert"></p>
+        <p id="config-msg" class="hint"></p>
+        <div class="row">
+          <button type="submit" class="primary" id="login-btn">LOGIN</button>
+          <button type="button" id="register-btn">CREATE ACCOUNT</button>
+        </div>
+      </form>
+      <p class="hint">No email needed. Your username is public on the shared leaderboard.</p>
+    </section>
+
+    <!-- MENU -->
+    <section id="menu" class="overlay hidden">
+      <h1>STAR RAIDER</h1>
+      <p id="menu-user" class="ok"></p>
+      <p id="menu-best" class="muted"></p>
+      <div class="row">
+        <button id="play-btn" class="primary">PLAY</button>
+        <button id="logout-btn">LOG OUT</button>
+      </div>
+      <h2>TOP SCORES</h2>
+      <table id="menu-scores" class="scores"></table>
+    </section>
+
+    <!-- GAME OVER -->
+    <section id="gameover" class="overlay hidden">
+      <h1 class="danger">GAME OVER</h1>
+      <p id="final-score"></p>
+      <p id="saved-msg" class="ok"></p>
+      <div class="row">
+        <button id="scores-btn" class="primary">SCORE TABLE</button>
+        <button id="again-btn">PLAY AGAIN</button>
+      </div>
+    </section>
+
+    <!-- SCORE TABLE -->
+    <section id="scores" class="overlay hidden">
+      <h1>SCORE TABLE</h1>
+      <p class="subtitle">BEST SCORE PER PLAYER - ALL PLAYERS</p>
+      <table id="table-scores" class="scores"></table>
+      <div class="row">
+        <button id="back-btn" class="primary">BACK TO MENU</button>
+      </div>
+    </section>
+
+    <!-- ERROR -->
+    <section id="crash" class="overlay hidden">
+      <h1 class="danger">GAME ERROR</h1>
+      <p>The game stopped so it would not freeze silently.</p>
+      <p id="crash-msg" class="error"></p>
+      <div class="row">
+        <button id="reload-btn" class="primary">RELOAD GAME</button>
+      </div>
+    </section>
+
+    <!-- PAUSE -->
+    <section id="pause" class="overlay hidden">
+      <h1>PAUSED</h1>
+      <div class="row">
+        <button id="resume-btn" class="primary">RESUME</button>
+        <button id="quit-btn">QUIT TO MENU</button>
+      </div>
+    </section>
+  </div>
+
+  <p class="controls">ARROWS / WASD = MOVE &middot; SPACE = SHOOT &middot; ESC = PAUSE</p>
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
